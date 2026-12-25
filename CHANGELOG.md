@@ -2,12 +2,6 @@
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-22
-
-- Align cut-release workflow with current tooling
-- ci: run for the merge queue (#11)
-- ci: report component size; update wasmtime to 48.0.12 (#12)
-
 ## [0.3.1] - 2026-12-06
 
 ### Changed
