@@ -208,6 +208,42 @@ fn argv_rejects_unknown_missing_extra_and_conflicting_arguments() {
 }
 
 #[test]
+fn command_refusals_explain_what_to_fix_without_echoing_arguments() {
+    for (words, reason, rejected) in [
+        (
+            vec!["+%T"],
+            "unsupported format conversion; supported: %F %Y %m %d %H %M %S %z %Z %s %%",
+            "%T",
+        ),
+        (vec!["--timezone", "Mars", "+%F"], "IANA timezone", "Mars"),
+        (vec!["--days", "seven", "+%F"], "signed integer", "seven"),
+        (vec!["--days=36601"], "between -36600 and 36600", "36601"),
+        (
+            vec!["--utc", "--timezone", "UTC"],
+            "timezone options cannot be repeated or combined",
+            "UTC",
+        ),
+        (vec!["--unknown"], "date --help", "--unknown"),
+    ] {
+        for piped in [false, true] {
+            let CommandRunOutcome::Rendered {
+                status,
+                stdout,
+                stderr,
+            } = provider::command::<DateProvider>(&argv(&words), piped)
+            else {
+                panic!("expected usage error for {words:?}")
+            };
+            assert_eq!(status, 2);
+            assert!(stdout.is_empty());
+            assert!(stderr.contains(reason), "{words:?}: {stderr}");
+            assert!(!stderr.contains(rejected), "{stderr}");
+            assert!(stderr.len() < 512);
+        }
+    }
+}
+
+#[test]
 fn proposals_help_and_manifest_are_exact_and_pure() {
     let command = |words: &[&str], piped| provider::command::<DateProvider>(&argv(words), piped);
     let CommandRunOutcome::Proposed {
@@ -225,6 +261,14 @@ fn proposals_help_and_manifest_are_exact_and_pure() {
     for words in [vec!["-u"], vec!["--utc"], vec!["--timezone=UTC"]] {
         assert_eq!(command(&words, false), command(&[], false));
     }
+    assert_eq!(
+        command(&["-u", "+%F"], false),
+        CommandRunOutcome::Proposed {
+            capability,
+            input: json!({"timezone":"UTC","days":0,"format":"%F"}),
+            secret_use: None,
+        }
+    );
     let CommandRunOutcome::Proposed { input, .. } = command(
         &["--timezone", "America/New_York", "--days=-7", "+%F %H:%M"],
         false,
@@ -235,14 +279,22 @@ fn proposals_help_and_manifest_are_exact_and_pure() {
         input,
         json!({"timezone":"America/New_York","days":-7,"format":"%F %H:%M"})
     );
-    assert!(
-        matches!(command(&["--help"], false), CommandRunOutcome::Rendered { status: 0, stdout, .. } if stdout.contains("date"))
-    );
-    for words in [vec!["--help", "extra"], vec!["+%F", "--help"]] {
-        assert!(matches!(
-            command(&words, false),
-            CommandRunOutcome::Rendered { status: 2, .. }
-        ));
+    for piped in [false, true] {
+        assert_eq!(
+            command(&["--help"], piped),
+            CommandRunOutcome::Rendered {
+                status: 0,
+                stdout: include_str!("help.txt").to_owned(),
+                stderr: String::new(),
+            }
+        );
+        for words in [["--help", "extra"], ["+%F", "--help"], ["--help", "--help"]] {
+            assert!(matches!(
+                command(&words, piped),
+                CommandRunOutcome::Rendered { status: 2, stdout, stderr }
+                    if stdout.is_empty() && stderr.contains("--help must stand alone")
+            ));
+        }
     }
     let sentinel = "x".repeat(4096);
     let unknown = format!("--{sentinel}");

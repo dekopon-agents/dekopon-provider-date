@@ -171,8 +171,22 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
     let manifest = registry.manifests().next().unwrap();
     assert_eq!(manifest.id.as_str(), "date");
     assert_eq!(manifest.capabilities[0].id.as_str(), "date.now");
-    for args in [vec![], vec!["--help".to_owned()], vec!["+%Q".to_owned()]] {
-        registry.run_command("date", &args, false).await.unwrap();
+    for words in [
+        vec![],
+        vec!["-u", "+%F"],
+        vec!["--help"],
+        vec!["--help", "+%F"],
+        vec!["+%Q"],
+        vec!["+%T"],
+        vec!["--timezone", "Mars", "+%F"],
+        vec!["--days", "seven", "+%F"],
+        vec!["--days=36601"],
+        vec!["--utc", "--timezone", "UTC"],
+        vec!["--unknown"],
+    ] {
+        let args: Vec<_> = words.into_iter().map(str::to_owned).collect();
+        let outcome = registry.run_command("date", &args, false).await.unwrap();
+        assert_eq!(outcome, provider::command::<DateProvider>(&args, false));
     }
     assert!(
         reads.0.lock().unwrap().is_empty(),
