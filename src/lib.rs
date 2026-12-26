@@ -33,29 +33,23 @@ impl CommandFactory for DateArgs {
 impl FromArgMatches for DateArgs {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
         let args = Grammar::from_arg_matches(matches)?;
-        if args.words.first().is_some_and(|word| word == "--help") {
-            return if args.words.len() == 1 {
-                Err(clap::Error::raw(
-                    ErrorKind::DisplayHelp,
-                    include_str!("help.txt"),
-                ))
-            } else {
-                Err(clap::Error::raw(
+        if args.words.iter().any(|word| word == "--help") {
+            if args.words.len() != 1 {
+                return Err(clap::Error::raw(
                     ErrorKind::ArgumentConflict,
                     "date: --help must stand alone",
-                ))
-            };
+                ));
+            }
+            // Let clap render help after the standalone check. The SDK formats raw errors as usage.
+            Command::new("date")
+                .no_binary_name(true)
+                .override_help(include_str!("help.txt"))
+                .try_get_matches_from(&args.words)?;
         }
-        if args.words.iter().any(|word| word == "--help") {
-            return Err(clap::Error::raw(
-                ErrorKind::ArgumentConflict,
-                "date: --help must stand alone",
-            ));
-        }
-        RawInput::from_argv(&args.words).map(Self).map_err(|_| {
+        RawInput::from_argv(&args.words).map(Self).map_err(|error| {
             clap::Error::raw(
                 ErrorKind::InvalidValue,
-                "date: invalid arguments (try date --help)",
+                format!("date: {error} (try date --help)"),
             )
         })
     }
