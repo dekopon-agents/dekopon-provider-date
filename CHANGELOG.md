@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+- Align cut-release workflow with current tooling
+- ci: run for the merge queue (#11)
+- ci: report component size; update wasmtime to 48.0.12 (#12)
+- Preserve date validation errors and print standalone help once (#14)
+- Release from main, without a pull request (#13)
+
 ## [0.3.1] - 2026-12-06
 
 ### Changed
