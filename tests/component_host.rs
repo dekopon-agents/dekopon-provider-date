@@ -1,20 +1,13 @@
-use dekopon_date_provider::DateProvider;
-use dekopon_provider_sdk_testkit::{Harness, conformance};
-use serde_json::json;
-use std::{
-    path::PathBuf,
-    time::{Duration, UNIX_EPOCH},
-};
+mod common;
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point at built component")
-        .into()
-}
+use dekopon_date_provider::DateProvider;
+use dekopon_provider_sdk_testkit::Harness;
+use serde_json::json;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
-fn fixed_clock_component_formats_and_rejects_invalid_inputs() {
-    conformance::<DateProvider>(component()).unwrap();
+fn fixed_clock_component_formats_and_rejects_invalid_inputs() -> common::TestResult<()> {
+    let component = common::component()?;
     let instant = UNIX_EPOCH + Duration::from_millis(1_704_074_584_567);
     for (input, expected) in [
         (json!({}), "2024-01-01T02:03:04Z\n"),
@@ -25,7 +18,7 @@ fn fixed_clock_component_formats_and_rejects_invalid_inputs() {
         ),
         (json!({"format":""}), "\n"),
     ] {
-        let result = Harness::<DateProvider>::get(component())
+        let result = Harness::<DateProvider>::get(&component)
             .clock(instant)
             .call("date.now", input)
             .unwrap();
@@ -34,7 +27,7 @@ fn fixed_clock_component_formats_and_rejects_invalid_inputs() {
         assert!(result.http_calls.is_empty());
     }
     assert!(
-        Harness::<DateProvider>::get(component())
+        Harness::<DateProvider>::get(&component)
             .clock(instant)
             .call("clock.now", json!({}))
             .is_err()
@@ -45,18 +38,19 @@ fn fixed_clock_component_formats_and_rejects_invalid_inputs() {
         ("date.now", json!({"timezone":"bad"})),
         ("date.now", json!({"extra":true})),
     ] {
-        let result = Harness::<DateProvider>::get(component())
+        let result = Harness::<DateProvider>::get(&component)
             .clock(instant)
             .call(capability, input)
             .unwrap();
         assert_ne!(result.status, 0);
         assert!(result.stdout.is_empty());
     }
-    let too_late = Harness::<DateProvider>::get(component())
+    let too_late = Harness::<DateProvider>::get(&component)
         .clock(UNIX_EPOCH + Duration::from_millis(253_402_300_800_000))
         .call("date.now", json!({}))
         .unwrap();
     assert_ne!(too_late.status, 0);
     assert!(too_late.stdout.is_empty());
     assert_eq!(Harness::<DateProvider>::compiled_identities(), 1);
+    Ok(())
 }

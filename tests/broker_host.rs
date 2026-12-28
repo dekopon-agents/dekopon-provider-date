@@ -1,3 +1,6 @@
+mod common;
+
+use common::TestResult;
 use dekopon_broker::{
     AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
     CredentialStore, IdentityDirectory, InMemoryAuditLog, InvocationRequest, PolicyEngine,
@@ -6,10 +9,10 @@ use dekopon_broker::{
 use dekopon_broker_host::{BrokerHostLimits, BrokerProviderRegistry, asset::AssetInputs};
 use dekopon_broker_protocol::{Streams, TraceParent};
 use dekopon_capability::{ExecutionConstraints, InvocationOutcome};
-use dekopon_core::{Actor, PrincipalId};
+use dekopon_core::Actor;
 use dekopon_date_provider::DateProvider;
 use dekopon_provider_sdk::{CommandRunOutcome, EffectKind, RiskLevel, provider};
-use dekopon_provider_sdk_testkit::{Harness, Native, conformance};
+use dekopon_provider_sdk_testkit::{Harness, Native};
 use serde_json::json;
 use std::{
     io::Read,
@@ -24,15 +27,9 @@ use tracing::{
 };
 use tracing_subscriber::{Layer, layer::Context, prelude::*};
 
-fn component() -> PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point at built component")
-        .into()
-}
-
-fn authorization_and_pure_proposals_guard_clock_reads() {
-    conformance::<DateProvider>(component()).unwrap();
-    let manifest = provider::manifest::<DateProvider>().unwrap();
+fn authorization_and_pure_proposals_guard_clock_reads() -> TestResult<PathBuf> {
+    let path = common::component()?;
+    let manifest = provider::manifest::<DateProvider>()?;
     assert_eq!(manifest.id.as_str(), "date");
     assert_eq!(manifest.command_words, ["date"]);
     assert_eq!(manifest.capabilities.len(), 1);
@@ -45,7 +42,7 @@ fn authorization_and_pure_proposals_guard_clock_reads() {
         secret_use,
     } = provider::command::<DateProvider>(&[], true)
     else {
-        panic!("proposal")
+        return Err("expected a date.now proposal".into());
     };
     assert_eq!(capability.as_str(), "date.now");
     assert_eq!(input, json!({"timezone":"UTC","days":0}));
@@ -70,18 +67,18 @@ fn authorization_and_pure_proposals_guard_clock_reads() {
     let bounded = native.call("date.now", &json!({"format":"%s".repeat(128)}).to_string());
     assert_eq!(bounded.status, 0, "{}", bounded.stderr);
     assert!(bounded.stdout.len() <= 2049);
-    let component = Harness::<DateProvider>::get(component())
+    let component = Harness::<DateProvider>::get(&path)
         .clock(instant)
-        .call("date.now", json!({"format":"%s"}))
-        .unwrap();
+        .call("date.now", json!({"format":"%s"}))?;
     assert_eq!(component.status, 0, "{}", component.stderr);
     assert_eq!(component.stdout, b"1704074584\n");
     assert!(component.http_calls.is_empty());
     assert_eq!(Harness::<DateProvider>::compiled_identities(), 1);
+    Ok(path)
 }
 
 #[derive(Clone, Default)]
-struct ClockReads(Arc<Mutex<Vec<u64>>>);
+struct ClockReads(Arc<Mutex<Vec<Option<u64>>>>);
 #[derive(Default)]
 struct Fields {
     clock: bool,
@@ -105,39 +102,36 @@ impl<S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>> Layer
         let mut fields = Fields::default();
         event.record(&mut fields);
         if fields.clock {
+            // Record even malformed events. The test checks the timestamp and lock poison.
             self.0
                 .lock()
-                .unwrap()
-                .push(fields.millis.expect("clock event has unix_millis"));
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(fields.millis);
         }
     }
 }
-fn principal(name: &str) -> PrincipalId {
-    name.parse().unwrap()
-}
-fn caller(name: &str) -> AuthenticatedContext {
-    AuthenticatedContext::attested(
-        principal(name),
+fn caller(name: &str) -> TestResult<AuthenticatedContext> {
+    Ok(AuthenticatedContext::attested(
+        name.parse()?,
         Actor::Agent {
-            agent: "date-test".parse().unwrap(),
+            agent: "date-test".parse()?,
         },
-        principal("gateway"),
-        "slack.t0123abc.u9xyz".parse().unwrap(),
-    )
-    .unwrap()
+        "gateway".parse()?,
+        "slack.t0123abc.u9xyz".parse()?,
+    )?)
 }
-fn request(id: &str, input: serde_json::Value) -> InvocationRequest {
-    InvocationRequest {
-        id: id.parse().unwrap(),
-        capability: "date.now".parse().unwrap(),
-        trace_parent: TraceParent::new([7; 16], [3; 8], 1).unwrap(),
+fn request(id: &str, input: serde_json::Value) -> TestResult<InvocationRequest> {
+    Ok(InvocationRequest {
+        id: id.parse()?,
+        capability: "date.now".parse()?,
+        trace_parent: TraceParent::new([7; 16], [3; 8], 1)?,
         input,
         secret_use: None,
-    }
+    })
 }
-fn streams() -> (AssetInputs, UnixStream) {
-    let (stdout, peer) = UnixStream::pair().unwrap();
-    (
+fn streams() -> std::io::Result<(AssetInputs, UnixStream)> {
+    let (stdout, peer) = UnixStream::pair()?;
+    Ok((
         AssetInputs {
             streams: Some(Streams {
                 stdin: None,
@@ -146,18 +140,18 @@ fn streams() -> (AssetInputs, UnixStream) {
             ..AssetInputs::default()
         },
         peer,
-    )
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_component_does() {
-    tokio::task::spawn_blocking(authorization_and_pure_proposals_guard_clock_reads)
-        .await
-        .unwrap();
+async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_component_does()
+-> TestResult<()> {
+    let component =
+        tokio::task::spawn_blocking(authorization_and_pure_proposals_guard_clock_reads).await??;
     let reads = ClockReads::default();
     tracing_subscriber::registry().with(reads.clone()).init();
     let registry = BrokerProviderRegistry::load(
-        [component()],
+        [component],
         BrokerHostLimits {
             max_input_bytes: 4096,
             max_output_bytes: 4096,
@@ -179,6 +173,10 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
         vec!["+%Q"],
         vec!["+%T"],
         vec!["--timezone", "Mars", "+%F"],
+        vec!["--days", "+7", "+%F"],
+        vec!["--days=-7", "+%F"],
+        vec!["--days"],
+        vec!["--days="],
         vec!["--days", "seven", "+%F"],
         vec!["--days=36601"],
         vec!["--utc", "--timezone", "UTC"],
@@ -193,14 +191,14 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
         "proposal/help cannot read clock"
     );
     let world = PolicyWorld::new(
-        [principal("date-reader"), principal("denied-reader")],
+        ["date-reader".parse()?, "denied-reader".parse()?],
         [("date.now".parse().unwrap(), "date".parse().unwrap())],
     )
     .unwrap();
     let audit = Arc::new(InMemoryAuditLog::new(32).unwrap());
     let broker = Broker::new(
         registry,
-        principal("test-broker"),
+        "test-broker".parse()?,
         "date-test-policy".to_owned(),
         PolicyEngine::new(include_str!("../examples/date.cedar"), &world).unwrap(),
         ConstraintCatalog::new([(
@@ -226,10 +224,10 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
     .unwrap();
     let denied = broker
         .invoke(
-            &caller("denied-reader"),
+            &caller("denied-reader")?,
             None,
             None,
-            request("denied", json!({"format":"%s"})),
+            request("denied", json!({"format":"%s"}))?,
             AssetInputs::default(),
         )
         .await
@@ -243,13 +241,13 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
             .iter()
             .all(|event| !matches!(event, dekopon_broker::AuditEvent::Execution { .. }))
     );
-    let (invalid_streams, mut invalid_peer) = streams();
+    let (invalid_streams, mut invalid_peer) = streams()?;
     let invalid = broker
         .invoke(
-            &caller("date-reader"),
+            &caller("date-reader")?,
             None,
             None,
-            request("invalid", json!({"format":"%Q"})),
+            request("invalid", json!({"format":"%Q"}))?,
             invalid_streams,
         )
         .await
@@ -270,13 +268,13 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let (assets, mut peer) = streams();
+    let (assets, mut peer) = streams()?;
     let allowed = broker
         .invoke(
-            &caller("date-reader"),
+            &caller("date-reader")?,
             None,
             None,
-            request("allowed", json!({"format":"%s"})),
+            request("allowed", json!({"format":"%s"}))?,
             assets,
         )
         .await
@@ -298,11 +296,15 @@ async fn cedar_refusal_and_invalid_input_never_read_clock_but_authorized_compone
     assert!((before..=after).contains(&seconds));
     let captured = reads.0.lock().unwrap().clone();
     assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0] / 1000, seconds);
+    assert_eq!(
+        captured[0].ok_or("clock event has no unix_millis")? / 1000,
+        seconds
+    );
     assert!(
         audit
             .records()
             .iter()
             .any(|event| matches!(event, dekopon_broker::AuditEvent::Execution { .. }))
     );
+    Ok(())
 }
