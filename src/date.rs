@@ -7,7 +7,7 @@ use chrono_tz::Tz;
 use dekopon_provider_sdk::provider::{Code, Failure};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(crate) const MAX_FORMAT_BYTES: usize = 256;
 pub(crate) const MAX_OUTPUT_BYTES: usize = 2048;
@@ -133,25 +133,24 @@ impl RawInput {
                 } else {
                     utc()
                 };
-            } else if arg == "--days" || arg.starts_with("--days=") {
+            } else {
+                let inline = arg.strip_prefix("--days=");
+                if arg != "--days" && inline.is_none() {
+                    return Err(invalid("unknown option or extra argument"));
+                }
                 if seen_days {
                     return Err(invalid("--days cannot be repeated"));
                 }
                 seen_days = true;
-                let days = if arg == "--days" {
-                    args.next()
-                        .ok_or_else(|| invalid("--days requires a signed integer"))?
-                } else {
-                    arg.strip_prefix("--days=").expect("prefix checked")
-                };
+                let days = inline
+                    .or_else(|| args.next().map(String::as_str))
+                    .ok_or_else(|| invalid("--days requires a signed integer"))?;
                 input.days = days.parse().map_err(|error| {
                     DateError::new(
                         "invalid-input",
                         format!("--days requires a signed integer: {error}"),
                     )
                 })?;
-            } else {
-                return Err(invalid("unknown option or extra argument"));
             }
         }
         input.validate()?;
@@ -183,8 +182,6 @@ impl JsonSchema for RawInput {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         schema()
-            .try_into()
-            .expect("static date schema is a JSON object")
     }
 }
 
@@ -347,8 +344,8 @@ impl fmt::Write for BoundedOutput {
     }
 }
 
-pub(crate) fn schema() -> Value {
-    json!({
+fn schema() -> Schema {
+    schemars::json_schema!({
         "type": "object",
         "properties": {
             "format": {"type": "string", "maxLength": MAX_FORMAT_BYTES,

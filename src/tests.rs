@@ -175,6 +175,23 @@ fn input_validation_is_shared_and_cannot_be_bypassed_by_invoke() {
 }
 
 #[test]
+fn both_days_forms_preserve_signed_offsets_and_the_following_format() {
+    for (value, days) in [("-36600", -MAX_DAYS), ("+36600", MAX_DAYS), ("0", 0)] {
+        let expected = json!({"timezone":"UTC","days":days,"format":"%F"});
+        for args in [
+            argv(&["--days", value, "+%F"]),
+            argv(&[&format!("--days={value}"), "+%F"]),
+        ] {
+            let outcome = provider::command::<DateProvider>(&args, false);
+            assert!(
+                matches!(&outcome, CommandRunOutcome::Proposed { input, .. } if input == &expected),
+                "{args:?}: {outcome:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn argv_rejects_unknown_missing_extra_and_conflicting_arguments() {
     for words in [
         vec!["--unknown"],
@@ -216,7 +233,20 @@ fn command_refusals_explain_what_to_fix_without_echoing_arguments() {
             "%T",
         ),
         (vec!["--timezone", "Mars", "+%F"], "IANA timezone", "Mars"),
+        (
+            vec!["--days"],
+            "--days requires a signed integer",
+            "unknown option",
+        ),
+        (vec!["--days=", "7"], "signed integer", "unknown option"),
         (vec!["--days", "seven", "+%F"], "signed integer", "seven"),
+        (vec!["--days=seven"], "signed integer", "seven"),
+        (
+            vec!["--days=1", "--days"],
+            "--days cannot be repeated",
+            "signed integer",
+        ),
+        (vec!["--days-extra=1"], "unknown option", "--days-extra"),
         (vec!["--days=36601"], "between -36600 and 36600", "36601"),
         (
             vec!["--utc", "--timezone", "UTC"],
@@ -315,6 +345,11 @@ fn proposals_help_and_manifest_are_exact_and_pure() {
     assert_eq!(capability.effect, EffectKind::ReadOnly);
     assert_eq!(capability.risk, RiskLevel::Low);
     assert_eq!(capability.input_schema["additionalProperties"], false);
+    let days = &capability.input_schema["properties"]["days"];
+    assert_eq!(days["type"], "integer");
+    assert_eq!(days["minimum"], -MAX_DAYS);
+    assert_eq!(days["maximum"], MAX_DAYS);
+    assert_eq!(days["default"], 0);
     assert!(
         capability.input_schema["properties"]
             .get("format")
