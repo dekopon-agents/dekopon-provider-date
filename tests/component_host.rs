@@ -1,6 +1,7 @@
 mod common;
 
 use dekopon_date_provider::DateProvider;
+use dekopon_provider_sdk::{CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::Harness;
 use serde_json::json;
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,8 +10,14 @@ use std::time::{Duration, UNIX_EPOCH};
 fn fixed_clock_component_formats_and_rejects_invalid_inputs() -> common::TestResult<()> {
     let component = common::component()?;
     let instant = UNIX_EPOCH + Duration::from_millis(1_704_074_584_567);
+    let CommandRunOutcome::Proposed { input: utc, .. } =
+        provider::command::<DateProvider>(&["-u".into(), "+%F".into()], false)
+    else {
+        return Err("expected a proposal for date -u +%F".into());
+    };
     for (input, expected) in [
         (json!({}), "2024-01-01T02:03:04Z\n"),
+        (utc, "2024-01-01\n"),
         (json!({"format":"%s"}), "1704074584\n"),
         (
             json!({"timezone":"America/New_York", "format":"%F"}),

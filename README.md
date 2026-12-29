@@ -4,8 +4,11 @@ A bounded `date` command for Dekopon agents. It reads the **broker's fresh clock
 model's recollection, machine environment, or a timestamp supplied by the caller.
 
 Requires the broker clock import `dekopon:clock/wall@1.0.0` and the SDK's stdio import.
-This prepublish branch pins core by git revision; the release must use published SDK crates.
 The component exports the stdio-era provider world. The shell word remains `date`.
+
+In a Dekopon session with `date.now`, run `date -u +%F` to print the broker's UTC date
+as `YYYY-MM-DD`. A local shell runs the system's `date`. To try the provider from a fresh
+checkout, [run the offline example](#offline-example).
 
 ## Command
 
@@ -86,23 +89,59 @@ formats/zones fail. Bounds: 8 argv entries, 1024 total argv bytes, 64 timezone b
 bytes, 2048 rendered bytes. Errors never echo arbitrary argv. The host must also cap serialized
 input/output, memory, fuel and time before the SDK parses untrusted wire input.
 
-An operator may adapt the exact-principal [Cedar grant](examples/date.cedar), validated by the
-real-component test. Pair it with an exact `date.now` constraint set owned by provider `date`:
+## Offline example
 
-```yaml
-date.now:
-  provider: date
-  effect: read-only
-  risk: Low
-  constraints:
-    timeoutMs: 10000
-    maxOutputBytes: 4096
+The [Cedar policy](examples/date.cedar) permits only the synthetic principal `date-reader`
+to invoke `date.now` on `date`. The broker groups capabilities by provider. Under `date`,
+`date.now` is one literal key. Set the timeout there and byte limits on the host
+(`hostLimits.maxInputBytes` and `hostLimits.maxOutputBytes`).
+
+Start in the repository root with the [pinned Rust toolchain](rust-toolchain.toml)
+and Cargo dependencies cached. Put `wasm-tools` and `dekopon-brokerd` on your `PATH`.
+This example uses no HTTP, storage or credentials. It was checked with provider 0.3.1,
+`wasm-tools` 1.264.0 and `dekopon-brokerd` 0.183.0.
+
+```sh
+demo=$(mktemp -d /tmp/date.XXXXXX)
+cargo build --locked --offline --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/dekopon_date_provider.wasm \
+  -o "$demo/date-provider.wasm"
+cp examples/date.cedar "$demo/"
 ```
 
-This is the capability entry, not an entire broker configuration. No HTTP/storage/secret grant
-is needed or appropriate. Recommended host test bounds: 32 MiB memory, 32 million fuel, 4096
-input/output bytes, 10 seconds. Agent catalog/session capability exposure must separately include
-`date.now`. No runtime configuration or deployment is performed by this repository.
+Save this as `$demo/broker.yaml` in the same private directory. The identity and socket
+are for local validation only. The `capabilities` block is the reusable fragment.
+
+```yaml
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+providers: [date-provider.wasm]
+policiesPath: date.cedar
+identities:
+  - uid: 12345
+    principal: date-reader
+    actor: {type: agent, agent: date-test}
+capabilities:
+  date:
+    capabilities:
+      date.now:
+        constraints:
+          timeoutMs: 10000
+```
+
+In the same shell, check the file and exercise the component.
+
+```sh
+chmod go-w "$demo/broker.yaml" "$demo/date.cedar" "$demo/date-provider.wasm"
+dekopon-brokerd check --materialized "$demo/broker.yaml"
+DEKOPON_PROVIDER_COMPONENT="$demo/date-provider.wasm" cargo test --locked --offline --workspace
+```
+
+The check ends with `ok` without starting a server. The [fixed-clock test](tests/component_host.rs)
+runs the `date -u +%F` proposal through the component and expects `2024-01-01`.
+The [broker test](tests/broker_host.rs) uses its own catalog and the same Cedar policy.
+It checks that `date-reader` can format Unix seconds with one clock read and
+`denied-reader` gets `policy-denied` without reading the clock.
 
 ## Build and validation
 
